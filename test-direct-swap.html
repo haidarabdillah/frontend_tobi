@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title>Test Direct Swap</title>
+  <script src="https://cdn.ethers.io/lib/ethers-5.7.2.umd.min.js"></script>
+</head>
+
+<body>
+  <h1>Test Direct Swap on Evoz Testnet</h1>
+  <button onclick="testSwap()">Test Swap</button>
+  <pre id="output"></pre>
+
+  <script>
+    const ROUTER_ADDRESS = '0x7927caCAe93df1AD63AFB80826cAE8A05e4434c4';
+    const TOBI_ADDRESS = '0x966aF00247766408F9BFb1cE73eB9a5a6C2ed1E7';
+    const USDT_ADDRESS = '0xa0E18b1372752C0b95F7d5999E44926eed0f192E';
+
+    const ROUTER_ABI = [
+      'function swapExactTokensForTokens(uint amountIn, uint amountOutMin, address[] calldata path, address to, uint deadline) external returns (uint[] memory amounts)',
+      'function getAmountsOut(uint amountIn, address[] calldata path) external view returns (uint[] memory amounts)'
+    ];
+
+    const ERC20_ABI = [
+      'function approve(address spender, uint256 amount) external returns (bool)',
+      'function allowance(address owner, address spender) external view returns (uint256)',
+      'function balanceOf(address account) external view returns (uint256)'
+    ];
+
+    async function log(msg) {
+      const output = document.getElementById('output');
+      output.textContent += msg + '\n';
+      console.log(msg);
+    }
+
+    async function testSwap() {
+      try {
+        await log('Connecting to MetaMask...');
+        const provider = new ethers.providers.Web3Provider(window.ethereum);
+        await provider.send("eth_requestAccounts", []);
+        const signer = provider.getSigner();
+        const address = await signer.getAddress();
+        await log('Connected: ' + address);
+
+        // Check network
+        const network = await provider.getNetwork();
+        await log('Network: ' + network.chainId);
+
+        if (network.chainId !== 99199) {
+          await log('ERROR: Wrong network! Please switch to Evoz Testnet (99199)');
+          return;
+        }
+
+        const router = new ethers.Contract(ROUTER_ADDRESS, ROUTER_ABI, signer);
+        const tobi = new ethers.Contract(TOBI_ADDRESS, ERC20_ABI, signer);
+
+        // Check balance
+        const balance = await tobi.balanceOf(address);
+        await log('TOBI Balance: ' + ethers.utils.formatEther(balance));
+
+        // Check allowance
+        const allowance = await tobi.allowance(address, ROUTER_ADDRESS);
+        await log('Current Allowance: ' + ethers.utils.formatEther(allowance));
+
+        // Approve if needed
+        const amountIn = ethers.utils.parseEther('1');
+        if (allowance.lt(amountIn)) {
+          await log('Approving...');
+          const approveTx = await tobi.approve(ROUTER_ADDRESS, ethers.constants.MaxUint256);
+          await approveTx.wait();
+          await log('Approved!');
+        }
+
+        // Try getAmountsOut
+        const path = [TOBI_ADDRESS, USDT_ADDRESS];
+        try {
+          const amounts = await router.getAmountsOut(amountIn, path);
+          await log('Expected output: ' + ethers.utils.formatEther(amounts[1]));
+        } catch (e) {
+          await log('getAmountsOut failed: ' + e.message);
+        }
+
+        // Prepare swap
+        const deadline = Math.floor(Date.now() / 1000) + 60 * 20;
+        const amountOutMin = ethers.utils.parseEther('0.3'); // 5% slippage
+
+        await log('Swapping 1 TOBI for USDT...');
+        await log('Deadline: ' + new Date(deadline * 1000).toISOString());
+
+        // Execute swap
+        const tx = await router.swapExactTokensForTokens(
+          amountIn,
+          amountOutMin,
+          path,
+          address,
+          deadline,
+          { gasLimit: 300000 }
+        );
+
+        await log('TX sent: ' + tx.hash);
+        const receipt = await tx.wait();
+        await log('TX confirmed! Status: ' + receipt.status);
+
+        if (receipt.status === 0) {
+          await log('ERROR: Transaction reverted!');
+        } else {
+          await log('SUCCESS!');
+        }
+
+      } catch (error) {
+        await log('ERROR: ' + error.message);
+        console.error(error);
+      }
+    }
+  </script>
+</body>
+
+</html>
